@@ -1,0 +1,11 @@
+# Personal radio dumps (channels, calibration, settings): never publish
+backup/
+
+# Build output
+**/target/
+fw.bin
+fw.BF
+__pycache__/
+
+# Scratch copies of the UV-5RM apps (the UV-25 set is in apps/)
+apps-5rm/

@@ -1,0 +1,16 @@
+[package]
+name = "uv25probe"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+lto = true
+debug = false
+codegen-units = 1
+
+[profile.dev]
+panic = "abort"
