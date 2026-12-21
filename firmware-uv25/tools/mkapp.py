@@ -128,10 +128,21 @@ def entry_address(elf: Path) -> int:
     sys.exit(f"[ERR] {elf} missing app_entry")
 
 
-def bss_size(elf: Path) -> int:
-    out = run(["rust-size", str(elf)]).stdout
-    lines = [l for l in out.splitlines() if l.strip()]
-    return int(lines[-1].split()[2])
+def bss_len_after_image(elf: Path, origin: int, image_len: int) -> int:
+    """Bytes the loader must clear straight after the image: up to the real end of .bss.
+
+    The linker may align .bss past the image's end, so the .bss size alone falls short
+    and the last bytes of .bss would keep whatever the previous app left in the arena.
+    """
+    d = elf.read_bytes()
+    shoff = struct.unpack_from("<I", d, 32)[0]
+    shentsize, shnum = struct.unpack_from("<HH", d, 46)
+    bss_end = 0
+    for i in range(shnum):
+        _, typ, flags, addr, _, size = struct.unpack_from("<6I", d, shoff + i * shentsize)
+        if typ == 8 and flags & 2 and size:  # SHT_NOBITS, SHF_ALLOC
+            bss_end = max(bss_end, addr - origin + size)
+    return max(0, bss_end - image_len)
 
 
 def build_segment(app_dir: Path, out_dir: Path) -> dict:
@@ -153,7 +164,7 @@ def build_segment(app_dir: Path, out_dir: Path) -> dict:
         "dir": app_dir,
         "image": image_bytes,
         "image_len": len(image_bytes),
-        "bss_len": bss_size(elf),
+        "bss_len": bss_len_after_image(elf, origin, len(image_bytes)),
         "entry_off": entry_off,
         "crc32": zlib.crc32(image_bytes) & 0xFFFFFFFF,
     }

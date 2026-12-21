@@ -307,6 +307,8 @@ pub struct Radio<'a> {
     gpiob: &'a pac::Gpiob,
     adc: adc::Adc<'a>,
     ptt_debouncer: debounce::Debouncer,
+    #[cfg(feature = "uv25")]
+    ptt_filter: debounce::PressFilter,
     cfg: ChannelConfig,
 
     sql_level: u8,
@@ -351,6 +353,8 @@ impl<'a> Radio<'a> {
             gpiob,
             adc: adc::Adc::new(adc_regs),
             ptt_debouncer: debounce::Debouncer::new(board::read_ptt(gpioa)),
+            #[cfg(feature = "uv25")]
+            ptt_filter: debounce::PressFilter::new(),
             cfg,
             sql_level: 3,
             tail_elimination: true,
@@ -431,6 +435,12 @@ impl<'a> Radio<'a> {
     const MIC_MUTE_SETTLE_US: u32 = 500;
 
     pub fn read_mic_level(&mut self, syst: &mut SYST) -> u8 {
+        // While receive audio is open, don't pulse the amplifier off and on to
+        // sample the mic: the pulses are heard as drilling in an earpiece
+        // (GitHub #5). VOX ignores the level during reception anyway.
+        if self.speaker_on && !self.tx_state {
+            return 0;
+        }
         let was_on = self.speaker_on;
         if was_on {
             self.set_speaker(false);
@@ -452,7 +462,11 @@ impl<'a> Radio<'a> {
     /// Poll the hardware PTT line. Returns `Some(true)` on press,
     /// `Some(false)` on release, `None` when steady.
     pub fn poll_ptt(&mut self) -> Option<bool> {
-        self.ptt_debouncer.sample(board::read_ptt(self.gpioa))
+        let edge = self.ptt_debouncer.sample(board::read_ptt(self.gpioa));
+        // UV-25: don't let a headset being plugged in key the transmitter.
+        #[cfg(feature = "uv25")]
+        let edge = self.ptt_filter.step(edge, crate::hal::uptime::now32());
+        edge
     }
 
     /// Raw PTT state, for power-on latch timing.

@@ -1,8 +1,36 @@
 # TEXT keying up on its own: workaround note
 
-**Status:** worked around, cause unknown. The `TEXT` app in `apps/text.app` doesn't key up by
-itself in testing, but nobody knows why the fix works, so treat it as a workaround that could
-stop working.
+**Status:** cause found, and fixed in v0.14 (December 20, 2026). The notes below the next section are the
+original investigation, kept for the record. Their "cause unknown" conclusions are out of date.
+
+## The cause
+
+The app loader clears an app's memory by zeroing `bss_len` bytes straight after the app's image. The
+packer set `bss_len` to the size of that memory, but the linker can start it up to 3 bytes after the
+image, to align it. The last few bytes were then never cleared, and kept whatever the previous app or
+session left there.
+
+TEXT's last two variables are flags: `pending` (a message is waiting to be sent) and `reply_due`. When
+they weren't cleared, TEXT could reopen believing it had something to send, and transmitted.
+
+The saved builds match this exactly:
+
+| Build | Bytes missed | What was in them | Self-keyed? |
+|---|---|---|---|
+| normal, fix1, fix2, fix3 | 2 | `pending` and `reply_due` | **yes** |
+| diagnostic, fix4 | 1 or 2 | unused padding, left by the extra sampling variables | no |
+| fix4 plus Device ID, packed the old way | 3 | `pending`, `reply_due` and padding | not tried |
+| v0.14 `TEXT` | 0 | nothing | not yet tested on a radio |
+
+So `fix4` only worked by luck, and adding Device ID would have brought the problem back.
+
+**The fix, in two places:**
+
+- `tools/pack_apps.py` and `firmware-uv25/tools/mkapp.py` now count up to the real end of the memory.
+- The firmware's loader (`load_segment` in `overlay.rs`) clears everything after the image, so older
+  app files are safe too.
+
+`fix4`'s extra sampling has been removed from the app, and the keypad legend it replaced is back.
 
 ## The problem
 

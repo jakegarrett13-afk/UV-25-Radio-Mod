@@ -541,7 +541,7 @@ impl Settings {
         sql_level: 3,
         tail_elimination: true,
         busy_lock: false,
-        tx_forbid: true,
+        tx_forbid: false, // TX inhibit off out of the box
         key_auto_lock: 0,
         dual_standby: false,
         vox_switch: false,
@@ -566,7 +566,7 @@ impl Settings {
         side2_long: 0,  // None
         band_short: 6,  // Scan (physical "SCAN" button)
         band_long: 0,   // None
-        band_lock: 1,
+        band_lock: 9, // UNLOCK (FLOCK): no band limit on TX
         boot_display_mode: 2,
         boot_sound_enabled: true,
         boot_text_line1: [0; 16],

@@ -428,6 +428,7 @@ pub enum SettingItem {
     BootSnd,
     BattCal,
     FLock,
+    DevId,
     Lat,
     Lon,
     Info,
@@ -493,8 +494,8 @@ impl SettingsGroup {
             SettingsGroup::Ani => &[AniTx, AniCall],
             #[cfg(feature = "g_system")]
             SettingsGroup::System => &[
-                FLock, Lat, Lon, BattCal, BootMode, BootSnd, Info, ChipId,
-                Reset,
+                DevId, FLock, Lat, Lon, BattCal, BootMode, BootSnd, Info,
+                ChipId, Reset,
             ],
             #[allow(unreachable_patterns)]
             _ => &[],
@@ -588,6 +589,8 @@ impl SettingItem {
             #[cfg(feature = "g_system")]
             FLock => "FLOCK",
             #[cfg(feature = "g_system")]
+            DevId => "DEVICE ID",
+            #[cfg(feature = "g_system")]
             Lat => "LAT",
             #[cfg(feature = "g_system")]
             Lon => "LON",
@@ -614,6 +617,7 @@ impl SettingItem {
             self,
             SettingItem::Offse
                 | SettingItem::BattCal
+                | SettingItem::DevId
                 | SettingItem::Lat
                 | SettingItem::Lon
                 | SettingItem::Info
@@ -698,11 +702,18 @@ pub struct ItemsState {
     lon_input: DigitInput<7>,
     lat_neg: bool,
     lon_neg: bool,
+    /// DEVICE ID being shown or typed, and the key being tapped through its letters.
+    dev_id: [u8; ID_MAX],
+    dev_len: u8,
+    dev_tap: u8,
+    dev_tap_i: u8,
+    dev_tap_left: u32,
 }
 
 impl ItemsState {
     fn new(api: &Api, group: SettingsGroup) -> ItemsState {
-        ItemsState {
+        #[allow(unused_mut)]
+        let mut st = ItemsState {
             group,
             index: 0,
             editing: false,
@@ -716,7 +727,15 @@ impl ItemsState {
             lon_input: DigitInput::new(),
             lat_neg: false,
             lon_neg: false,
-        }
+            dev_id: [0; ID_MAX],
+            dev_len: 0,
+            dev_tap: NO_TAP,
+            dev_tap_i: 0,
+            dev_tap_left: 0,
+        };
+        #[cfg(feature = "g_system")]
+        load_dev_id(api, &mut st);
+        st
     }
 
     fn item(&self) -> SettingItem {
@@ -757,6 +776,101 @@ static mut STATE: State = State {
     phase: Phase::Groups { index: 0 },
 };
 
+// device ID
+
+/// The DEVICE ID record TEXT reads: `'I'`, a length, then the name. Every message TEXT
+/// sends gets " -NAME" after it. Its own NOR sector, after TEXT's message log.
+const ID_ADDR: u32 = 0x1F_4000;
+const ID_MAGIC: u8 = b'I';
+const ID_MAX: usize = 10;
+const NO_TAP: u8 = 0xFF;
+/// Letters on each key, as in TEXT. Pausing this long moves on to the next letter.
+#[cfg(feature = "g_system")]
+const ID_TAPS: [&[u8]; 10] = [
+    b" 0", b"-1", b"ABC2", b"DEF3", b"GHI4", b"JKL5", b"MNO6", b"PQRS7", b"TUV8", b"WXYZ9",
+];
+#[cfg(feature = "g_system")]
+const TAP_100US: u32 = 10_000;
+
+/// Reads the stored ID into `st`; length 0 when there's none.
+#[cfg(feature = "g_system")]
+fn load_dev_id(api: &Api, st: &mut ItemsState) {
+    let mut r = [0u8; 2 + ID_MAX];
+    (api.nor_read)(ID_ADDR, r.as_mut_ptr(), r.len() as u32);
+    let n = r[1] as usize;
+    st.dev_len = if r[0] == ID_MAGIC && n <= ID_MAX { n as u8 } else { 0 };
+    st.dev_id.copy_from_slice(&r[2..]);
+    st.dev_tap = NO_TAP;
+}
+
+/// Saves the ID, trailing spaces dropped. An empty ID leaves the sector erased: none.
+#[cfg(feature = "g_system")]
+fn save_dev_id(api: &Api, st: &mut ItemsState) {
+    while st.dev_len > 0 && st.dev_id[st.dev_len as usize - 1] == b' ' {
+        st.dev_len -= 1;
+    }
+    (api.nor_erase_sector)(ID_ADDR);
+    let n = st.dev_len as usize;
+    if n > 0 {
+        let mut r = [0xFFu8; 2 + ID_MAX];
+        r[0] = ID_MAGIC;
+        r[1] = n as u8;
+        r[2..2 + n].copy_from_slice(&st.dev_id[..n]);
+        (api.nor_write)(ID_ADDR, r.as_ptr(), (2 + n) as u32);
+    }
+}
+
+/// Typing the ID: digit keys tap through letters as in TEXT, EXIT deletes a letter
+/// (or, with none left, leaves without saving), MENU saves.
+#[cfg(feature = "g_system")]
+fn dispatch_dev_id_input(api: &Api, kind: u8, id: u8, st: &mut ItemsState) {
+    if kind != KIND_SINGLE {
+        return;
+    }
+    if let Some(d) = digit_value(id) {
+        let set = ID_TAPS[d as usize];
+        if st.dev_tap == d && st.dev_len > 0 {
+            st.dev_tap_i = (st.dev_tap_i + 1) % set.len() as u8;
+            st.dev_id[st.dev_len as usize - 1] = set[st.dev_tap_i as usize];
+        } else if (st.dev_len as usize) < ID_MAX {
+            st.dev_tap_i = 0;
+            st.dev_id[st.dev_len as usize] = set[0];
+            st.dev_len += 1;
+        } else {
+            return;
+        }
+        st.dev_tap = d;
+        st.dev_tap_left = TAP_100US;
+        return;
+    }
+    st.dev_tap = NO_TAP;
+    match id {
+        KEY_MENU => {
+            save_dev_id(api, st);
+            st.editing = false;
+        }
+        KEY_EXIT if st.dev_len > 0 => st.dev_len -= 1,
+        KEY_EXIT => {
+            load_dev_id(api, st);
+            st.editing = false;
+        }
+        _ => {}
+    }
+}
+
+#[cfg(feature = "g_system")]
+fn tick(dt_100us: u32) {
+    let state = unsafe { &mut *core::ptr::addr_of_mut!(STATE) };
+    if let Phase::Items(st) = &mut state.phase {
+        if st.dev_tap != NO_TAP {
+            st.dev_tap_left = st.dev_tap_left.saturating_sub(dt_100us);
+            if st.dev_tap_left == 0 {
+                st.dev_tap = NO_TAP;
+            }
+        }
+    }
+}
+
 // entry
 
 #[no_mangle]
@@ -767,7 +881,12 @@ pub extern "C" fn app_entry(api: &Api, ev: AppEvent) -> AppResult {
     match ev {
         AppEvent::Enter => enter(api),
         AppEvent::Key { id, kind } => key(api, kind, id),
-        AppEvent::Tick { .. } => AppResult::Continue,
+        AppEvent::Tick { dt_100us } => {
+            #[cfg(feature = "g_system")]
+            tick(dt_100us);
+            let _ = dt_100us;
+            AppResult::Continue
+        }
         AppEvent::Draw => draw(api),
         AppEvent::Leave => AppResult::Continue,
     }
@@ -862,6 +981,11 @@ fn dispatch_items(api: &Api, kind: u8, id: u8, mut st: ItemsState) -> Phase {
         return Phase::Items(st);
     }
     #[cfg(feature = "g_system")]
+    if st.editing && item == SettingItem::DevId {
+        dispatch_dev_id_input(api, kind, id, &mut st);
+        return Phase::Items(st);
+    }
+    #[cfg(feature = "g_system")]
     if st.editing && matches!(item, SettingItem::Lat | SettingItem::Lon) {
         dispatch_coord_input(api, kind, id, item == SettingItem::Lat, &mut st);
         return Phase::Items(st);
@@ -909,6 +1033,8 @@ fn dispatch_items_scalar(
                     SettingItem::Offse => st.offset_input.clear(),
                     #[cfg(feature = "g_system")]
                     SettingItem::BattCal => st.battery_input.clear(),
+                    #[cfg(feature = "g_system")]
+                    SettingItem::DevId => load_dev_id(api, st),
                     #[cfg(feature = "g_system")]
                     SettingItem::Lat => {
                         st.lat_input.clear();
@@ -1361,7 +1487,16 @@ fn adjust(api: &Api, st: &mut ItemsState, item: SettingItem, up: bool) {
 
         #[cfg(feature = "g_keys")]
         Side1Short | Side1Long | Side2Short | Side2Long | BandShort
-        | BandLong => clamp_step(cur, up, 0, 10),
+        | BandLong => {
+            // 9 was SEARCH, now an app: it reads as NONE, so step past it
+            // (GitHub #7). A saved 9 still works as NONE until edited.
+            let next = clamp_step(cur, up, 0, 10);
+            if next == 9 {
+                clamp_step(next, up, 0, 10)
+            } else {
+                next
+            }
+        }
 
         #[cfg(feature = "g_ani")]
         AniTx => 1 - cur,
@@ -1710,6 +1845,19 @@ fn value_text_for(
             w.len
         }
         #[cfg(feature = "g_system")]
+        DevId => {
+            if !editing_this && st.dev_len == 0 {
+                return write_str(out, "OFF");
+            }
+            let n = st.dev_len as usize;
+            out[..n].copy_from_slice(&st.dev_id[..n]);
+            if editing_this && n < ID_MAX {
+                out[n] = b' '; // room for the cursor box
+                return n + 1;
+            }
+            n
+        }
+        #[cfg(feature = "g_system")]
         FLock => {
             let idx = current_value(api, st, item).clamp(0, 9) as u8;
             write_str(out, band_lock_label(idx))
@@ -1940,6 +2088,14 @@ fn draw(api: &Api) -> AppResult {
                     write_str(&mut rows[i].label, item.label());
                     let n = value_text_for(api, st, gi, &mut rows[i].value);
                     rows[i].has_value = n > 0;
+                    if item == SettingItem::DevId && st.is_editing(gi) {
+                        let len = st.dev_len as i16;
+                        rows[i].cursor = if st.dev_tap != NO_TAP || len as usize == ID_MAX {
+                            len - 1
+                        } else {
+                            len
+                        };
+                    }
                 }
                 _ => {}
             }

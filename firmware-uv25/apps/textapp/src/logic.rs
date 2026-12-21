@@ -267,18 +267,14 @@ const QUICK_ADDR: u32 = 0x19_4000;
 const QUICK_BYTES: u32 = 64;
 const QUICK_MAGIC: u8 = b'Q';
 const QUICK_COUNT: u8 = 10;
-const QUICK_DEFAULTS: [&[u8]; QUICK_COUNT as usize] = [
-    b"COPY THAT",
-    b"YES",
-    b"NO",
-    b"ARE YOU OK?",
-    b"ALL OK HERE",
-    b"ON MY WAY",
-    b"ARRIVED SAFE",
-    b"WHERE ARE YOU?",
-    b"STAY PUT, I'M COMING TO YOU",
-    b"EMERGENCY! NEED HELP NOW",
-];
+/// Device ID set in SETTINGS > SYSTEM > DEV ID: `'I'`, a length, then the name
+/// (capitals, digits, space). Every message sent gets " -NAME" after it.
+const ID_ADDR: u32 = 0x1F_4000;
+const ID_MAGIC: u8 = b'I';
+const ID_MAX: usize = 10;
+/// The built-in quick messages, `|` between them: one string costs less than a table
+/// of ten slices.
+const QUICK_DEFAULTS: &[u8] = b"COPY THAT|YES|NO|ARE YOU OK?|ALL OK HERE|ON MY WAY|ARRIVED SAFE|WHERE ARE YOU?|STAY PUT, I'M COMING TO YOU|EMERGENCY! NEED HELP NOW";
 const LIST_ROW: i16 = 8;
 /// What fits on a row after the number, in the small font.
 const LIST_CHARS: usize = 29;
@@ -314,6 +310,10 @@ struct State {
     saved: [u16; SAVED_REGS.len()],
     comp: [u8; MAX_LEN],
     comp_len: u8,
+    /// " -NAME" from the Device ID record (read over its `'I'` and length), and
+    /// how many of its bytes to send: 0 when no ID is set.
+    sig: [u8; 2 + ID_MAX],
+    sig_len: u8,
     tap_key: u8,
     tap_index: u8,
     tap_left: u32,
@@ -341,10 +341,6 @@ struct State {
     out_len: u8,
     out_id: u8,
     pending: bool,
-    /// DIAG: latest RF readings shown on the hint row, and ticks seen with TX on.
-    diag: [u16; 4],
-    diag_age: u32,
-    diag_txon: u16,
     tries: u8,
     retry_at: u32,
     last_busy: u32,
@@ -394,6 +390,8 @@ const ZEROED: State = State {
     saved: [0; SAVED_REGS.len()],
     comp: [0; MAX_LEN],
     comp_len: 0,
+    sig: [0; 2 + ID_MAX],
+    sig_len: 0,
     tap_key: 0,
     tap_index: 0,
     tap_left: 0,
@@ -421,9 +419,6 @@ const ZEROED: State = State {
     out_len: 0,
     out_id: 0,
     pending: false,
-    diag: [0; 4],
-    diag_age: 0,
-    diag_txon: 0,
     tries: 0,
     retry_at: 0,
     last_busy: 0,
@@ -499,6 +494,11 @@ fn enter(api: &Api) -> AppResult {
     s.armed = true;
     modem_rx(s);
     log_open(api, s);
+    (api.nor_read)(ID_ADDR, s.sig.as_mut_ptr(), s.sig.len() as u32);
+    let n = s.sig[1] as usize;
+    s.sig_len = if s.sig[0] == ID_MAGIC && n > 0 && n <= ID_MAX { n as u8 + 2 } else { 0 };
+    s.sig[0] = b' ';
+    s.sig[1] = b'-';
     AppResult::Continue
 }
 
@@ -667,9 +667,13 @@ fn start_send(api: &Api, s: &mut State, text: &[u8]) -> bool {
         set_notice(s, b"WAIT: STILL SENDING");
         return false;
     }
-    let n = text.len().min(MAX_LEN);
+    // The message, then " -NAME" from the Device ID.
+    let k = s.sig_len as usize;
+    let n = text.len().min(MAX_LEN - k);
+    let len = n + k;
     s.out[..n].copy_from_slice(&text[..n]);
-    s.out_len = n as u8;
+    s.out[n..len].copy_from_slice(&s.sig[..k]);
+    s.out_len = len as u8;
     s.out_id = s.next_id;
     s.next_id = s.next_id.wrapping_add(1);
     match send_out(api, s) {
@@ -679,7 +683,9 @@ fn start_send(api: &Api, s: &mut State, text: &[u8]) -> bool {
             s.retry_at = next_retry_at(api);
             s.notice = None; // the hint row shows the try count from here
             s.notice_left = 0;
-            store(api, s, text, STATUS_SENDING, s.out_id);
+            // `store` takes `s` too, so read the message in place rather than copy it.
+            let out = unsafe { core::slice::from_raw_parts(s.out.as_ptr(), len) };
+            store(api, s, out, STATUS_SENDING, s.out_id);
             s.out_slot = (s.log_head + LOG_SLOTS - 1) % LOG_SLOTS;
             true
         }
@@ -993,17 +999,6 @@ fn tick(api: &Api, dt: u32) -> AppResult {
         s.last_busy = (api.uptime_100us)();
     }
     poll_modem(api, s);
-    // DIAG: what the RF chip and firmware are doing, 4 times a second.
-    s.diag_age = s.diag_age.saturating_add(dt);
-    if s.diag_age >= 2500 {
-        s.diag_age = 0;
-        let st30 = bus::read(R_STATE);
-        if st30 & 0x0002 != 0 {
-            s.diag_txon = s.diag_txon.saturating_add(1);
-        }
-        s.diag = [st30, bus::read(0x36), bus::read(0x33), (api.tx_state)() as u16];
-        s.redraw_hint = true;
-    }
     if s.chime_due != 0 {
         // Its own tick, so the reply's quiet check next tick reads the channel afresh.
         let notes: &[u16] = if s.chime_due == CHIME_NEW { &[880, 1320] } else { &[1320, 880] };
@@ -1043,7 +1038,7 @@ fn type_digit(s: &mut State, digit: u8) {
         s.tap_index = (s.tap_index + 1) % set.len() as u8;
         s.comp[s.comp_len as usize - 1] = set[s.tap_index as usize];
     } else {
-        if s.comp_len as usize == MAX_LEN {
+        if s.comp_len as usize + s.sig_len as usize >= MAX_LEN {
             set_notice(s, b"MESSAGE FULL");
             return;
         }
@@ -1063,7 +1058,18 @@ fn quick(api: &Api, i: u8, out: &mut [u8; MAX_LEN]) -> usize {
     let (text, n) = if r[0] == QUICK_MAGIC && r[1] as usize <= MAX_LEN {
         (&r[2..], r[1] as usize)
     } else {
-        let d = QUICK_DEFAULTS[i as usize];
+        let (mut start, mut end, mut seen) = (0, QUICK_DEFAULTS.len(), 0u8);
+        for (j, &c) in QUICK_DEFAULTS.iter().enumerate() {
+            if c == b'|' {
+                if seen == i {
+                    end = j;
+                    break;
+                }
+                seen += 1;
+                start = j + 1;
+            }
+        }
+        let d = &QUICK_DEFAULTS[start..end];
         (d, d.len())
     };
     for (o, &c) in out.iter_mut().zip(&text[..n]) {
@@ -1095,7 +1101,7 @@ fn pick_key(api: &Api, s: &mut State, id: u8) {
             return;
         }
         KEY_POUND => {
-            s.comp_len = quick(api, s.pick, &mut s.comp) as u8;
+            s.comp_len = quick(api, s.pick, &mut s.comp).min(MAX_LEN - s.sig_len as usize) as u8;
             s.tap_key = NO_KEY;
             s.tap_left = 0;
             close_list(s);
@@ -1230,12 +1236,6 @@ impl Line {
                 self.buf[self.len] = c;
                 self.len += 1;
             }
-        }
-    }
-    fn hex4(&mut self, v: u16) {
-        for i in (0..4).rev() {
-            let n = ((v >> (i * 4)) & 0xF) as u8;
-            self.push(&[if n < 10 { b'0' + n } else { b'A' + n - 10 }]);
         }
     }
     fn num(&mut self, mut v: u32) {
@@ -1390,8 +1390,9 @@ fn draw_hint(api: &Api, s: &State) {
         l.num(MAX_TRIES as u32);
         l.push(b"  EXIT STOPS");
         text(api, 2, HINT_Y, l.as_slice(), AMBER, BLACK, F5);
+    } else if s.picking {
+        text(api, 2, HINT_Y, b"MENU SEND  # EDIT  EXIT BACK", GRAY, BLACK, F5);
     } else {
-        let _ = (s.diag, s.diag_txon);
         text(api, 2, HINT_Y, b"MENU SEND EXIT DEL MID QUICK", GRAY, BLACK, F5);
     }
 }
@@ -1401,8 +1402,10 @@ fn draw(api: &Api) -> AppResult {
     if s.redraw_all {
         (api.fill_rect)(0, 0, SCREEN_W, 128, BLACK);
         draw_title(api, s);
-        // DIAG build: keypad legend dropped to make room for the RF readout.
-        let _ = KEYS_Y;
+        if !s.picking {
+            text(api, 2, KEYS_Y, b"1.,? 2ABC 3DEF 4GHI 5JKL", GRAY, BLACK, F5);
+            text(api, 2, KEYS_Y + 8, b"6MNO 7PQRS 8TUV 9WXYZ 0SP", GRAY, BLACK, F5);
+        }
         s.redraw_msgs = true;
         s.redraw_comp = true;
         s.redraw_hint = true;

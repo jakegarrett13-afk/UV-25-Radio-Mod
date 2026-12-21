@@ -8,7 +8,7 @@ use embedded_graphics::mono_font::{
 };
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
-use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
+use embedded_graphics::primitives::Rectangle;
 use embedded_graphics::text::Text;
 
 const BG: Rgb565 = Rgb565::BLACK;
@@ -190,9 +190,7 @@ where
     if w <= 0 || h <= 0 {
         return;
     }
-    Rectangle::new(Point::new(x, y), Size::new(w as u32, h as u32))
-        .into_styled(PrimitiveStyle::with_fill(color))
-        .draw(lcd)
+    lcd.fill_solid(&Rectangle::new(Point::new(x, y), Size::new(w as u32, h as u32)), color)
         .ok();
 }
 

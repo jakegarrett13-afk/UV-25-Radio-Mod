@@ -253,9 +253,15 @@ fn load_segment(
         return Err(LoadError::BadCrc);
     }
 
-    if bss_len > 0 {
-        unsafe { core::ptr::write_bytes(arena_ptr.add(image_len), 0, bss_len) };
-    }
+    // Clear everything after the image, not just `bss_len` bytes from its end:
+    // the linker can align .bss past the image, and older packers counted only
+    // the .bss size, so its last bytes kept the previous app's data (TEXT's
+    // "pending" flag survived and it re-sent a message on opening). An
+    // oversized segment stops at its own end, below the stack canary.
+    let clear_end = total.max(ARENA_SIZE);
+    unsafe {
+        core::ptr::write_bytes(arena_ptr.add(image_len), 0, clear_end - image_len)
+    };
 
     // The NOR read and the bss clear both ran with the stack right above the
     // extension, so check before trusting it.
@@ -348,6 +354,10 @@ fn leave_app(app: &mut App, syst: &mut SYST) {
     if app.is_transmitting() {
         app.set_ptt(syst, false);
     }
+    // An app that returns Exit gets no Leave event, so SPECTRUM and BAND SWEEP
+    // left their fixed AGC gain in place on the main screen until a restart,
+    // where strong signals 12.5 kHz away came through (GitHub #14).
+    app.radio_mut().set_agc_fix(syst, None);
     app.sync_watching_to_master(syst);
     app.reset_key_idle();
 }
@@ -457,9 +467,7 @@ pub(crate) fn draw(lcd: &mut St7735<'_>, app: &mut App, syst: &mut SYST) {
         unsafe { core::ptr::read(core::ptr::addr_of!(NEEDS_FULL_CLEAR)) };
     if needs_clear {
         unsafe { NEEDS_FULL_CLEAR = false };
-        Rectangle::new(Point::zero(), Size::new(WIDTH as u32, HEIGHT as u32))
-            .into_styled(PrimitiveStyle::with_fill(Rgb565::BLACK))
-            .draw(lcd)
+        lcd.fill_solid(&Rectangle::new(Point::zero(), Size::new(WIDTH as u32, HEIGHT as u32)), Rgb565::BLACK)
             .ok();
     }
 
@@ -513,12 +521,10 @@ extern "C" fn api_fill_rect(x: i16, y: i16, w: u16, h: u16, rgb565: u16) {
     }
     let lcd = unsafe { &mut *lcd_ptr };
     let color = app_color(rgb565);
-    Rectangle::new(
+    lcd.fill_solid(&Rectangle::new(
         Point::new(x as i32, y as i32),
         Size::new(w as u32, h as u32),
-    )
-    .into_styled(PrimitiveStyle::with_fill(color))
-    .draw(lcd)
+    ), color)
     .ok();
 }
 

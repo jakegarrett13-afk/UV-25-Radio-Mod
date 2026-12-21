@@ -1,7 +1,7 @@
 use embedded_graphics::mono_font::{ascii::FONT_6X10, MonoTextStyle};
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
-use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
+use embedded_graphics::primitives::Rectangle;
 use embedded_graphics::text::Text;
 
 use super::backdrop::draw_backdrop;
@@ -226,12 +226,10 @@ fn draw_title<D>(lcd: &mut D, title: &str)
 where
     D: DrawTarget<Color = Rgb565>,
 {
-    Rectangle::new(
+    lcd.fill_solid(&Rectangle::new(
         Point::new(0, 0),
         Size::new(SCREEN_W as u32, TITLE_HEIGHT as u32),
-    )
-    .into_styled(PrimitiveStyle::with_fill(TITLE_BG))
-    .draw(lcd)
+    ), TITLE_BG)
     .ok();
     draw_centered(lcd, title, FONT_6X10.baseline as i32 + 2);
 }
@@ -263,12 +261,10 @@ fn draw_row<D>(
     }
 
     if is_selected {
-        Rectangle::new(
+        lcd.fill_solid(&Rectangle::new(
             Point::new(0, row_top),
             Size::new(SCREEN_W as u32, ROW_HEIGHT as u32),
-        )
-        .into_styled(PrimitiveStyle::with_fill(SELECT_BG))
-        .draw(lcd)
+        ), SELECT_BG)
         .ok();
     }
     let fg = FG;
@@ -422,12 +418,10 @@ fn draw_cursor_box<D>(
     let ch = text.chars().nth(cursor_index).unwrap_or(' ');
     let cursor_x = x0 + cursor_index as i32 * char_w;
     let inverted = if fg == FG { BG } else { FG };
-    Rectangle::new(
+    lcd.fill_solid(&Rectangle::new(
         Point::new(cursor_x, row_top),
         Size::new(char_w as u32, ROW_HEIGHT as u32),
-    )
-    .into_styled(PrimitiveStyle::with_fill(fg))
-    .draw(lcd)
+    ), fg)
     .ok();
 
     let mut ch_buf = [0u8; 4];
