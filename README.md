@@ -232,6 +232,9 @@ These were found with the probe images in `probe-uv25`, which only read the hard
 The RF chip settings and the transmit band switching were checked against Baofeng's stock
 5RH NRF firmware and the UV-25 Plus firmware. Both agree, and match this build.
 
+If VHF or airband receive seems weak, [UV-21R_FINDINGS.md](UV-21R_FINDINGS.md) describes a receive path that
+was off on a related radio, and how to check for it on this one.
+
 ## Building from source
 
 `firmware-uv25` is the UV-5RM source (December 20, 2026) with a `uv25` Cargo feature. The default build
